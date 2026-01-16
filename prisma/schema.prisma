@@ -1,0 +1,499 @@
+// Prisma Schema for Shopify Wallet Management App
+// Production-grade schema with encryption support for sensitive data
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// PostgreSQL is mandatory for production deployments
+// Development can use PostgreSQL or SQLite
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// SESSION MANAGEMENT (Shopify App Bridge Session Storage)
+// ============================================================================
+
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+  refreshToken  String?
+  refreshTokenExpires DateTime?
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+// ============================================================================
+// SHOP MANAGEMENT (Core Merchant Data)
+// ============================================================================
+
+model Shop {
+  id                String    @id @default(cuid())
+  
+  // Shopify identifiers
+  shopifyShopId     String    @unique @db.VarChar(255)
+  shopDomain        String    @unique @db.VarChar(255)
+  
+  // Sensitive data (should be encrypted at rest)
+  accessToken       String    @db.Text
+  
+  // Shop metadata
+  name              String?   @db.VarChar(255)
+  email             String?   @db.VarChar(255)
+  
+  // Localization
+  currency          String    @default("USD") @db.VarChar(3)
+  country           String?   @db.VarChar(2)
+  timezone          String?   @db.VarChar(50)
+  
+  // Lifecycle
+  installedAt       DateTime  @default(now())
+  isActive          Boolean   @default(true)
+  deletedAt         DateTime? // Soft delete for GDPR compliance
+  
+  // Relationships
+  adminUsers        AdminUser[]
+  customers         Customer[]
+  creditPolicies    CreditPolicy[]
+  walletSettings    WalletSettings?
+  webhookRegistrations WebhookRegistration[]
+  fraudAlerts       FraudAlert[]
+  featureFlags      FeatureFlag[]
+  analyticsEvents   AnalyticsEvent[]
+  auditLogs         AuditLog[]
+  idempotencyKeys   IdempotencyKey[]
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@index([shopifyShopId])
+  @@index([shopDomain])
+  @@index([isActive])
+}
+
+// ============================================================================
+// ADMIN USERS (Shop Staff & Permissions)
+// ============================================================================
+
+model AdminUser {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  email             String    @db.VarChar(255)
+  name              String?   @db.VarChar(255)
+  
+  role              AdminRole @default(STAFF)
+  permissions       String[]  @default(["view:wallet", "view:policies"])
+  
+  isActive          Boolean   @default(true)
+  deletedAt         DateTime? // Soft delete
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@unique([shopId, email])
+  @@index([shopId])
+  @@index([role])
+}
+
+enum AdminRole {
+  SUPER_ADMIN // Full access
+  STAFF       // Limited access based on permissions
+}
+
+// ============================================================================
+// CUSTOMER & WALLET CORE
+// ============================================================================
+
+model Customer {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  shopifyCustomerId String    @db.VarChar(255)
+  email             String    @db.VarChar(255)
+  firstName         String?   @db.VarChar(255)
+  lastName          String?   @db.VarChar(255)
+  
+  // Customer metadata
+  totalOrderValue   Decimal   @default(0) @db.Decimal(19, 2)
+  orderCount        Int       @default(0)
+  isActive          Boolean   @default(true)
+  deletedAt         DateTime? // Soft delete for GDPR
+  
+  // Relationships
+  wallet            Wallet?
+  creditedPolicies  CreditPolicyLog[]
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@unique([shopId, shopifyCustomerId])
+  @@index([shopId])
+  @@index([email])
+}
+
+model Wallet {
+  id                String    @id @default(cuid())
+  
+  customerId        String    @unique
+  customer          Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  
+  balance           Decimal   @default(0) @db.Decimal(19, 2)
+  currency          String    @default("USD") @db.VarChar(3)
+  
+  // Frozen balance due to pending refunds
+  frozenBalance     Decimal   @default(0) @db.Decimal(19, 2)
+  
+  // Lifecycle
+  isActive          Boolean   @default(true)
+  deletedAt         DateTime? // Soft delete
+  
+  // Relationships
+  transactions      WalletTransaction[]
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@index([customerId])
+}
+
+model WalletTransaction {
+  id                String    @id @default(cuid())
+  
+  walletId          String
+  wallet            Wallet    @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  
+  type              TransactionType
+  amount            Decimal   @db.Decimal(19, 2)
+  reason            String    @db.VarChar(500)
+  
+  // Reference to origin (order, admin action, system)
+  referenceType     ReferenceType
+  referenceId       String    @db.VarChar(255)
+  
+  // Audit trail
+  executedBy        String?   @db.VarChar(255) // Admin email or SYSTEM
+  idempotencyKey    String?   @db.VarChar(255) // For webhook idempotency
+  
+  // Frozen flag (for pending refunds)
+  isFrozen          Boolean   @default(false)
+  
+  deletedAt         DateTime? // Soft delete (reversals)
+  createdAt         DateTime  @default(now())
+  
+  @@index([walletId])
+  @@index([referenceType, referenceId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+enum TransactionType {
+  CREDIT      // Earned through policies or admin
+  DEBIT       // Used at checkout
+  REFUND      // Returned due to order cancellation/refund
+  ADJUSTMENT  // Manual adjustment by admin
+  EXPIRY      // Credit expiration
+}
+
+enum ReferenceType {
+  ORDER       // Linked to Shopify order
+  ADMIN       // Manual admin action
+  SYSTEM      // Automated system action
+  POLICY      // Credit policy application
+}
+
+// ============================================================================
+// CREDIT POLICIES (Rewards & Incentives)
+// ============================================================================
+
+model CreditPolicy {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  // Policy metadata
+  name              String    @db.VarChar(255)
+  description       String?   @db.Text
+  
+  // Condition
+  conditionType     ConditionType
+  conditionValue    Decimal   @db.Decimal(19, 2)
+  
+  // Reward configuration
+  rewardType        RewardType
+  rewardValue       Decimal   @db.Decimal(19, 2)
+  maxRewardAmount   Decimal?  @db.Decimal(19, 2) // Cap on total reward
+  minOrderValue     Decimal   @default(0) @db.Decimal(19, 2)
+  
+  // Usage limits
+  usageLimitPerCustomer Int?
+  usageCount        Int       @default(0)
+  
+  // Lifecycle
+  isActive          Boolean   @default(true)
+  startsAt          DateTime?
+  endsAt            DateTime?
+  deletedAt         DateTime? // Soft delete
+  
+  // Priority (for conflict resolution when multiple policies apply)
+  priority          Int       @default(0)
+  
+  // Relationships
+  logs              CreditPolicyLog[]
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@index([shopId])
+  @@index([isActive])
+}
+
+enum ConditionType {
+  ORDER_COUNT   // After N orders
+  ORDER_VALUE   // After spending $X
+  PRODUCT_COUNT // After buying N products
+  FIRST_ORDER   // First purchase reward
+}
+
+enum RewardType {
+  FIXED      // Fixed amount (e.g., $5 credit)
+  PERCENTAGE // Percentage of order (e.g., 5% cashback)
+}
+
+model CreditPolicyLog {
+  id                String    @id @default(cuid())
+  
+  policyId          String
+  policy            CreditPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  
+  customerId        String
+  customer          Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  
+  appliedAmount     Decimal   @db.Decimal(19, 2)
+  referenceOrderId  String    @db.VarChar(255)
+  
+  createdAt         DateTime  @default(now())
+  
+  @@unique([policyId, customerId, referenceOrderId])
+  @@index([policyId])
+  @@index([customerId])
+}
+
+// ============================================================================
+// WALLET SETTINGS (Per-Shop Configuration)
+// ============================================================================
+
+model WalletSettings {
+  id                String    @id @default(cuid())
+  
+  shopId            String    @unique
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  // Wallet behavior
+  allowPartialPayment Boolean  @default(true)
+  maxWalletUsagePercent Int    @default(100) // Max % of order that can be paid with wallet
+  allowNegativeBalance Boolean @default(false)
+  
+  // Credit expiry
+  autoExpireCredits Boolean    @default(false)
+  creditExpiryDays  Int?       @default(365)
+  
+  // Wallet enablement
+  isWalletEnabled   Boolean    @default(true)
+  
+  updatedAt         DateTime   @updatedAt
+}
+
+// ============================================================================
+// WEBHOOK MANAGEMENT (Reliable Event Processing)
+// ============================================================================
+
+model WebhookRegistration {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  topic             String    @db.VarChar(255)
+  shopifyWebhookId  String?   @db.VarChar(255) // Shopify's webhook ID
+  
+  isActive          Boolean   @default(true)
+  registeredAt      DateTime  @default(now())
+  lastVerifiedAt    DateTime?
+  
+  // Retry logic
+  failureCount      Int       @default(0)
+  lastFailedAt      DateTime?
+  
+  deletedAt         DateTime? // Soft delete
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@unique([shopId, topic])
+  @@index([shopId])
+}
+
+// ============================================================================
+// IDEMPOTENCY & WEBHOOK DEDUPLICATION
+// ============================================================================
+
+model IdempotencyKey {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  key               String    @db.VarChar(255) // Webhook ID or custom key
+  topic             String    @db.VarChar(255)
+  
+  // Store response to avoid reprocessing
+  responseData      String?   @db.Text
+  
+  createdAt         DateTime  @default(now())
+  expiresAt         DateTime  // Auto-delete after 24 hours
+  
+  @@unique([shopId, key, topic])
+  @@index([shopId])
+  @@index([expiresAt])
+}
+
+// ============================================================================
+// FRAUD DETECTION & RATE LIMITING
+// ============================================================================
+
+model FraudAlert {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  alertType         AlertType
+  severity          AlertSeverity @default(MEDIUM)
+  
+  details           String    @db.Text
+  isResolved        Boolean   @default(false)
+  resolvedAt        DateTime?
+  resolvedBy        String?   @db.VarChar(255)
+  
+  createdAt         DateTime  @default(now())
+  
+  @@index([shopId])
+  @@index([severity])
+}
+
+enum AlertType {
+  CREDIT_SPIKE      // Unusual credit distribution
+  RATE_LIMIT_HIT    // Too many credits in short time
+  POLICY_ABUSE      // Policy exploited by customer
+  NEGATIVE_BALANCE  // Balance went negative (should not happen)
+}
+
+enum AlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model RateLimitLog {
+  id                String    @id @default(cuid())
+  
+  identifier        String    @db.VarChar(255) // IP, customer ID, shop ID
+  action            String    @db.VarChar(100) // "credit_issue", "policy_apply"
+  
+  attemptCount      Int       @default(1)
+  isBlocked         Boolean   @default(false)
+  
+  windowStartAt     DateTime
+  windowEndAt       DateTime
+  
+  createdAt         DateTime  @default(now())
+  
+  @@index([identifier, action])
+  @@index([windowStartAt])
+}
+
+// ============================================================================
+// FEATURE FLAGS (Per-Shop Capabilities)
+// ============================================================================
+
+model FeatureFlag {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  flagName          String    @db.VarChar(255)
+  isEnabled         Boolean   @default(false)
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@unique([shopId, flagName])
+  @@index([shopId])
+}
+
+// ============================================================================
+// ANALYTICS (Usage Tracking & Metrics)
+// ============================================================================
+
+model AnalyticsEvent {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  eventType         String    @db.VarChar(100)
+  eventData         String    @db.Text // JSON
+  
+  createdAt         DateTime  @default(now())
+  
+  @@index([shopId])
+  @@index([eventType])
+}
+
+// ============================================================================
+// AUDIT LOGGING (Compliance & Security)
+// ============================================================================
+
+model AuditLog {
+  id                String    @id @default(cuid())
+  
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  action            String    @db.VarChar(255)
+  resourceType      String    @db.VarChar(100)
+  resourceId        String?   @db.VarChar(255)
+  
+  actorEmail        String?   @db.VarChar(255)
+  changes           String?   @db.Text // JSON diff
+  
+  createdAt         DateTime  @default(now())
+  
+  @@index([shopId])
+  @@index([action])
+  @@index([resourceType])
+}

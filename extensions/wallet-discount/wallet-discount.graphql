@@ -1,0 +1,72 @@
+# Shopify Wallet Discount Function
+# 
+# This Shopify Function applies a wallet balance discount to the cart
+# Configuration: functions/wallet-discount.graphql
+
+type Input {
+  cart: Cart!
+}
+
+type Output {
+  discountApplicationStrategy: DiscountApplicationStrategy!
+  discounts: [Discount!]!
+}
+
+query Input {
+  cart {
+    lines {
+      quantity
+      cost {
+        subtotalAmount {
+          amount
+        }
+      }
+    }
+    cost {
+      subtotalAmount {
+        amount
+      }
+    }
+    buyer {
+      customer {
+        id
+      }
+    }
+  }
+}
+
+# The discount function will:
+# 1. Check if customer has wallet balance
+# 2. Retrieve applied wallet amount from checkout metadata
+# 3. Apply discount equal to wallet amount
+# 4. Ensure discount doesn't exceed order subtotal
+# 5. Validate against max wallet usage percentage
+
+type Discount {
+  message: String
+  targets: [DiscountTarget!]!
+  value: DiscountValue!
+}
+
+type DiscountTarget {
+  cartLine: CartLine
+}
+
+type DiscountValue {
+  percentage: DiscountPercentageValue
+  fixedAmount: DiscountFixedAmountValue
+}
+
+input DiscountPercentageValue {
+  percentage: Float!
+}
+
+input DiscountFixedAmountValue {
+  amount: Money!
+}
+
+enum DiscountApplicationStrategy {
+  ALL
+  FIRST
+  MAXIMUM
+}

@@ -1,0 +1,6 @@
+name = "Wallet Checkout"
+type = "checkout_ui_extension"
+
+extension_points = [
+  "purchase.checkout.block.render"
+]
